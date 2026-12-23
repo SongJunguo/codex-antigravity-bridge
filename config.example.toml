@@ -1,0 +1,9 @@
+# Optional, copy to ~/.config/codex-antigravity-bridge/config.toml.
+# Use the exact model IDs available to your signed-in desktop clients.
+codex_model = "gpt-6.3-astra"
+codex_effort = "ultra"
+antigravity_model = "gemini-4-neon-xhigh"
+
+# Override only if automatic discovery fails.
+# codex_bin = "/usr/lib/chatgpt/resources/codex"
+# agentapi = "~/.gemini/antigravity/bin/agentapi"

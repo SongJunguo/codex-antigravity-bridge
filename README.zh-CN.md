@@ -1,0 +1,67 @@
+# Codex Antigravity Bridge
+
+[English](README.md) · Ubuntu 候选版 · v0.1.0rc1 · MIT
+
+把 Antigravity 对话链接贴给 Codex，就能请 Gemini 根据之前的讨论回答问题。反过来也可以。答复会回到你正在使用的窗口，两个应用各自保留对话记录。
+
+> 请联系这条 Gemini 对话 `<链接>`，问它当初为什么把超时设为 30 秒，再举一个不适用的例子。只问一次，把答复带回来，不修改文件。
+
+两端需要使用本机同一个项目目录。可以接续已有对话，也可以让对方新建对话。通信桥复用桌面客户端的登录状态，无需额外的中转账户、API 密钥或 Skill。
+
+## 安装
+
+实测环境为 Ubuntu 24.04、Python 3.12、ChatGPT 桌面版 26.1218.51550 中的 Codex 项目对话，以及 Antigravity App 2.43.0。客户端升级可能改变通信接口和本地存储格式。此版本不支持普通 ChatGPT 网页聊天、跨机器调用或 CLI 历史，也未适配 Windows 和 macOS。
+
+1. 登录两个应用，把同一个本地文件夹添加为项目。关闭应用后再安装，避免同时写入配置。
+2. 解压源码包或克隆仓库，在根目录使用普通用户权限执行以下命令。保留当前版本的源码，卸载时需要它。
+
+```sh
+python3.12 -IB install.py
+python3.12 -IB install.py --doctor
+```
+
+3. 重新打开两个应用，在 Antigravity 的 Automations 中确认 **Codex Antigravity Bridge** 已启用。建议从新对话发起首次请求，对方可以是已有对话。
+
+```sh
+python3.12 -IB install.py --live
+```
+
+`--doctor` 核对文件和配置并提示缺少的可执行程序。`--live` 还会检查 Antigravity 管理的本地通信进程。这两项检查都不会向模型发送消息，也不能验证账号额度。
+
+## 试一次双向通信
+
+1. 在 Gemini 测试对话里让它记住一个随机词，复制对话链接。
+2. 在 Codex 里贴上链接，让它联系该对话并带回测试词。提问时不要透露这个词。
+3. 把这条 Codex 对话的链接贴进另一条 Gemini 对话，让它联系 Codex 并把刚才的词倒序写出。到双方原窗口核对新增消息。
+
+| 发起端和 MCP 服务名 | 新建项目对话 | 继续指定的空闲对话 |
+| --- | --- | --- |
+| Codex 的 `cab-antigravity` | `antigravity-app` | `antigravity-app-reply` |
+| Antigravity 的 `cab-codex` | `codex-app` | `codex-app-reply` |
+
+如果电脑里还装有其他通信桥，可以在提示中点名上表的服务。直接调用工具时，`cwd` 填项目绝对路径，`prompt` 填任务。续聊还需要在 `threadId` 中填原生链接或对话 ID。链接只用于识别本地对话，不能授权访问远程主机。`timeout` 默认 900 秒。如需防止重复投递，每项操作设置唯一的 `requestId`。同一方向的同一编号只接受一次，超时后也是如此。
+
+## 模型和常见问题
+
+实测默认值为 `gpt-6.3-astra` 的 `ultra` 档和 `gemini-4-neon-xhigh`。请按自己的账号选择可用型号。需要调整时，将 [config.example.toml](config.example.toml) 复制到 `~/.config/codex-antigravity-bridge/config.toml`，编辑后重启两个应用。
+
+- **找不到程序**。默认先检查应用自带的 Linux 路径，再查 PATH。可以设置 `codex_bin` 和 `agentapi`，Codex 程序需要支持桌面的 app-server 接口。
+- **项目不匹配或窗口忙碌**。两端应使用完全相同的目录或工作树，等对方结束当前任务再发起。原窗口持有的 Codex 对话需要匹配模型和推理档位。
+- **投递状态不确定**。先看原对话，避免重复发送。超时前消息可能已经到达。若客户端升级后无法核实回复，通信桥会停止并提示检查。
+- **安装冲突**。请使用标准 TOML 配置节和 JSON 对象。安装器遇到软链接配置、同名冲突或已改动的安装文件时会停止，请先核对差异。
+
+## 安装范围和隐私
+
+运行文件安装到 `~/.local/share/codex-antigravity-bridge/`。安装器在 `~/.codex/config.toml` 和 `~/.gemini/config/mcp_config.json` 各新增一项服务，并在 `~/.gemini/config/sidecars/` 与 `~/.gemini/config/config.json` 中登记通信进程。JSON 排版可能变化。通信进程使用当前用户的私有 Unix 套接字，接收端只读查询 Antigravity 的本地对话数据库以匹配本轮输入和最终答复。
+
+桌面对话沿用各自应用的项目权限，可能修改文件。只转交你愿意让另一家模型服务处理的内容。模型请求仍会经过服务商，并可能消耗额度。客户端会保留自己的历史，部分原生调用通过命令行参数传递消息，请勿发送密钥。通信桥在 `~/.local/state/codex-antigravity-bridge/receipts/` 保存编号和状态等回执信息，不保存提问和回复正文。请勿公开回执或真实对话编号。
+
+## 卸载或升级
+
+关闭客户端，在原版本目录下使用安装时的同一个 Python 解释器执行以下命令。用户设置、回执和对话历史会保留。升级时先卸载旧版，再安装新版。
+
+```sh
+python3.12 -IB install.py --uninstall
+```
+
+离线测试命令为 `python3.12 -IB -m unittest discover -s tests`。参见 [许可证](LICENSE) 和 [第三方说明](THIRD_PARTY_NOTICES.md)。
