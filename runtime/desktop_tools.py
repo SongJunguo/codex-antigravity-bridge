@@ -18,6 +18,9 @@ TARGETS = {"codex": "Codex desktop", "antigravity": "Antigravity desktop"}
 
 
 def definitions(which):
+    if which == "opencode":
+        import opencode_peer
+        return opencode_peer.definitions()
     common = {
         "cwd": {"type": "string", "description": "Exact absolute local project root shared with the target."},
         "prompt": {"type": "string", "description": "Full user-authorized message. Include task scope."},
@@ -56,6 +59,9 @@ def definitions(which):
 
 
 def thread_id(which, value):
+    if which == "opencode":
+        import opencode_peer
+        return opencode_peer.session_id(value)
     if not isinstance(value, str):
         raise ValueError("Expected a conversation ID")
     if "://" in value:
@@ -115,12 +121,19 @@ def call(which, tool, args, state, validate_root):
         os.replace(tmp, receipt)
 
     try:
-        target = codex_desktop if which == "codex" else agy_desktop
-        data = target.run(prompt, root, tid, timeout=timeout)
+        if which == "opencode":
+            import opencode_peer
+            data = opencode_peer.run(prompt, root, tid, timeout=timeout,
+                                     model=args.get("model"), effort=args.get("effort"))
+        else:
+            target = {"codex": codex_desktop, "antigravity": agy_desktop}[which]
+            data = target.run(prompt, root, tid, timeout=timeout)
         if (tid and data["threadId"] != tid) or data["cwd"] != str(root):
             raise ValueError("Desktop reply mismatch")
-        data.update(requestId=key, scope="desktop-project")
-        event.update({k: v for k, v in data.items() if k not in ("content", "cwd")}, status="completed")
+        data.update(requestId=key, scope="opencode-plan" if which == "opencode" else "desktop-project")
+        fields = ("target", "threadId", "turnId", "requestId", "model", "effort", "transport",
+                  "scope", "projectMatched", "workspaceVerified")
+        event.update({k: data[k] for k in fields if k in data}, status="completed")
         finish()
         return data
     except Exception as exc:
@@ -136,12 +149,19 @@ def call(which, tool, args, state, validate_root):
 
 def handle(which, tool, args, rid, state, validate_root):
     try:
+        if which == "opencode" and tool in {"opencode-list", "opencode-models"}:
+            import opencode_peer
+            rows = opencode_peer.inspect_project(tool, args, validate_root)
+            return {"jsonrpc": "2.0", "id": rid, "result": {"isError": False,
+                    "structuredContent": {"items": rows},
+                    "content": [{"type": "text", "text": json.dumps(rows, ensure_ascii=False)}]}}
         result = call(which, tool, args, state, validate_root)
         model = " · ".join(filter(None, (result["model"], result["effort"])))
-        text = f"threadId: {result['threadId']}\nDesktop project · {model}\n\n{result['content']}"
+        label = "OpenCode Plan" if which == "opencode" else "Desktop project"
+        text = f"threadId: {result['threadId']}\n{label} · {model}\n\n{result['content']}"
         payload = {"isError": False, "structuredContent": result, "content": [{"type": "text", "text": text}]}
     except Exception as exc:
-        msg = "Desktop request failed. Check the App before retrying."
+        msg = "Bridge request failed. Check the App before retrying."
         if isinstance(exc, (agy_desktop.AppError, codex_desktop.DesktopError, ValueError)) and not isinstance(
             exc, UnicodeError
         ):

@@ -63,3 +63,7 @@ python3.12 -IB install.py --uninstall
 ```
 
 Run offline tests with `python3.12 -IB -m unittest discover -s tests`. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Optional OpenCode support on main
+
+[Install the OpenCode extension](docs/opencode.md) to start or continue a project review, select a provider/model and reasoning variant, or ask a desktop peer from OpenCode. The original v0.1.0rc1 ZIP contains the two desktop clients only.

@@ -65,3 +65,16 @@ python3.12 -IB install.py --uninstall
 ```
 
 离线测试命令为 `python3.12 -IB -m unittest discover -s tests`。参见 [许可证](LICENSE) 和 [第三方说明](THIRD_PARTY_NOTICES.md)。
+
+## 可选的 OpenCode 接入
+
+请使用 main 分支源码，原 v0.1.0rc1 压缩包只含两端桌面通信。在仓库根目录单独运行以下命令。扩展可以与已有桌面桥共存。
+
+```sh
+python3.12 -IB install_opencode.py
+python3.12 -IB install_opencode.py --doctor
+```
+
+在 Codex 或 Antigravity 中指定使用 `cab-opencode`。例如“让 OpenCode 在当前项目用 deepseek/deepseek-flash 的 max 档独立审阅，自己选择学术技能，查阅本地资料和已配置的 Zotero 文献，给出原文证据”。先用 `opencode-models` 核对可用档位，`opencode` 新建会话，`opencode-list` 列出当前目录的会话，`opencode-reply` 接受原生 ID 或 `opencode://session/<id>`。模型和档位分别填在 `model` 和 `effort`。
+
+受托审阅使用 Plan，限制为项目读取、检索、技能及可选的 Zotero 只读工具。原会话会保留新的 Agent 和模型选择。只在可信项目使用，模型服务会收到所选的上下文。反向调用需安装原桌面桥，单次指定一个目标，桌面端保留自身权限。工具超时请先核对原会话，不要重复发送。详见[工具参数、反向命令与卸载说明](docs/opencode.md)。

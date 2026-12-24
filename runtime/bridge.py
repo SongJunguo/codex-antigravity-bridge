@@ -33,14 +33,15 @@ def dispatch(peer, message):
     method, params = message.get("method"), message.get("params", {})
     if not isinstance(params, dict):
         return error(rid, -32602, "Expected an object for params")
-    tools = [] if os.environ.get("CAB_CHILD") == "1" else desktop_tools.definitions(peer)
+    nested = any(os.environ.get(key) == "1" for key in ("CAB_CHILD", "ARIS_DEBATE_CHILD"))
+    tools = [] if nested else desktop_tools.definitions(peer)
     if method == "initialize":
         versions = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
         version = params.get("protocolVersion")
         result = {
             "protocolVersion": version if version in versions else versions[0],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": NAME, "version": VERSION},
+            "serverInfo": {"name": NAME + ("-opencode" if peer == "opencode" else ""), "version": VERSION},
         }
     elif method == "ping":
         result = {}
@@ -61,8 +62,8 @@ def error(rid, code, message):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("antigravity", "codex"):
-        sys.exit("Expected antigravity or codex")
+    if len(sys.argv) != 2 or sys.argv[1] not in ("antigravity", "codex", "opencode"):
+        sys.exit("Expected antigravity, codex or opencode")
     os.umask(0o077)
     for line in sys.stdin.buffer:
         try:
