@@ -16,6 +16,7 @@ SERVER = "cab-opencode"
 PREFIX = install.HOME / ".local/share" / NAME
 RUNTIME = PREFIX / "runtime"
 ARGS = ["-IB", str(RUNTIME / "bridge.py"), "opencode"]
+PREVIOUS = {"7e13a337979593153e93fd51d0a2f54b7e79a07d8b8c5599dd318520dc04a5fc"}  # d1eab38
 
 
 def codex_entry(installed, remove):
@@ -39,19 +40,12 @@ def codex_entry(installed, remove):
     return install.CODEX, before, (without if remove else with_entry).encode()
 
 
-def plan_changes(remove=False, doctor=False):
+def plan_changes(remove=False, doctor=False, upgrade=False):
     installed = install.read(RUNTIME / "bridge.py") is not None
     if not installed:
-        install.require(not remove and not doctor, "OpenCode extension is not installed")
+        install.require(not remove and not doctor and not upgrade, "OpenCode extension is not installed")
         install.require(not PREFIX.exists(), f"Destination exists: {PREFIX}")
-    plan = []
-    for module in (*install.MODULES, "opencode_peer"):
-        src = install.SOURCE / (module + ".py")
-        install.require(src.is_file() and not src.is_symlink(), f"Missing source: {src.name}")
-        dst, content = RUNTIME / src.name, src.read_bytes()
-        before = install.read(dst)
-        install.require(before == (content if installed else None), f"Changed or conflicting file: {dst}")
-        plan.append((dst, before, None if remove else content))
+    plan = install.runtime_plan(RUNTIME, (*install.MODULES, "opencode_peer"), installed, remove, upgrade, PREVIOUS)
     entry = {"command": install.PYTHON, "args": ARGS, "timeoutSeconds": 1860}
     plan.append(codex_entry(installed, remove))
     plan.append(install.json_entry(
@@ -65,10 +59,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--doctor", action="store_true", help="Verify installed files and registrations")
+    group.add_argument("--upgrade", action="store_true", help="Upgrade an unmodified OpenCode extension in place")
     group.add_argument("--uninstall", action="store_true", help="Remove only this OpenCode extension")
     args = parser.parse_args()
     install.require(sys.platform == "linux", "This preview requires Linux")
-    plan = plan_changes(args.uninstall, args.doctor)
+    plan = plan_changes(args.uninstall, args.doctor, args.upgrade)
     if args.doctor:
         print(f"{SERVER} files and registrations match. No model request sent.")
         return
@@ -78,6 +73,8 @@ def main():
             if not any(folder.iterdir()):
                 folder.rmdir()
         print(f"Removed {SERVER}. Other bridges and sessions are preserved.")
+    elif args.upgrade:
+        print(f"{SERVER} up to date. Refresh MCP tools in Codex and Antigravity.")
     else:
         print(f"Installed {SERVER}. Refresh MCP tools in Codex and Antigravity.")
 

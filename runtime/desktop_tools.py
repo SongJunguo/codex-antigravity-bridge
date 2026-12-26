@@ -21,7 +21,15 @@ def definitions(which):
     if which == "opencode":
         import opencode_peer
         return opencode_peer.definitions()
+    catalog = which + "-app-models"
+    model_hint = f"Model ID from {catalog}."
+    if which == "antigravity":
+        model_hint += " Prefer a full model ID including its tier, or use a family ID with effort."
     common = {
+        "model": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_./:+-]{0,191}$",
+                  "description": model_hint},
+        "effort": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+                   "description": f"Optional reasoning level supported by the selected model. See {catalog}."},
         "cwd": {"type": "string", "description": "Exact absolute local project root shared with the target."},
         "prompt": {"type": "string", "description": "Full user-authorized message. Include task scope."},
         "requestId": {
@@ -41,10 +49,14 @@ def definitions(which):
             }
             needed.append("threadId")
         action = "Continue a specified idle" if reply else "Create a new"
+        selection = "Omit model and effort to inherit the thread selection." if reply else (
+            "Omit model and effort for the bridge default."
+        )
         result.append(
             {
                 "name": which + ("-app-reply" if reply else "-app"),
                 "description": f"{action} {TARGETS[which]} project conversation and wait for its reply. "
+                f"{selection} Use {catalog} to check available options. "
                 "Use only at the user's explicit request. Normal App access, potentially writable. "
                 "Do not relay automatically or retry on uncertainty. Keep IDs private.",
                 "inputSchema": {
@@ -55,6 +67,13 @@ def definitions(which):
                 },
             }
         )
+    result.append({
+        "name": catalog,
+        "description": f"List {TARGETS[which]} model IDs, supported efforts and bridge defaults. "
+                       "Read only. Does not create or message a conversation.",
+        "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+    })
     return result
 
 
@@ -85,9 +104,23 @@ def thread_id(which, value):
 def call(which, tool, args, state, validate_root):
     if not isinstance(args, dict):
         raise ValueError("Expected arguments")
-    spec = next(v["inputSchema"] for v in definitions(which) if v["name"] == tool)
-    if set(args) - set(spec["properties"]) or set(spec["required"]) - set(args):
+    spec = next((v["inputSchema"] for v in definitions(which) if v["name"] == tool), None)
+    if not spec or set(args) - set(spec["properties"]) or set(spec["required"]) - set(args):
         raise ValueError("Check the desktop tool parameters")
+    target = {"codex": codex_desktop, "antigravity": agy_desktop}.get(which)
+    if tool == which + "-app-models":
+        try:
+            return target.models()
+        except (agy_desktop.AppError, codex_desktop.DesktopError):
+            raise
+        except Exception:
+            raise ValueError("Desktop model list unavailable") from None
+    selection = {}
+    for key in ("model", "effort"):
+        if target and key in args:
+            if not isinstance(args[key], str) or not re.fullmatch(spec["properties"][key]["pattern"], args[key]):
+                raise ValueError("Invalid desktop " + key)
+            selection[key] = args[key]
     prompt, cwd = args["prompt"], args["cwd"]
     if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt or len(prompt.encode()) > 96000:
         raise ValueError("Expected a nonempty prompt up to 96000 UTF-8 bytes")
@@ -126,8 +159,7 @@ def call(which, tool, args, state, validate_root):
             data = opencode_peer.run(prompt, root, tid, timeout=timeout,
                                      model=args.get("model"), effort=args.get("effort"))
         else:
-            target = {"codex": codex_desktop, "antigravity": agy_desktop}[which]
-            data = target.run(prompt, root, tid, timeout=timeout)
+            data = target.run(prompt, root, tid, timeout=timeout, **selection)
         if (tid and data["threadId"] != tid) or data["cwd"] != str(root):
             raise ValueError("Desktop reply mismatch")
         data.update(requestId=key, scope="opencode-plan" if which == "opencode" else "desktop-project")
@@ -156,9 +188,12 @@ def handle(which, tool, args, rid, state, validate_root):
                     "structuredContent": {"items": rows},
                     "content": [{"type": "text", "text": json.dumps(rows, ensure_ascii=False)}]}}
         result = call(which, tool, args, state, validate_root)
-        model = " · ".join(filter(None, (result["model"], result["effort"])))
-        label = "OpenCode Plan" if which == "opencode" else "Desktop project"
-        text = f"threadId: {result['threadId']}\n{label} · {model}\n\n{result['content']}"
+        if tool == which + "-app-models":
+            text = json.dumps(result, ensure_ascii=False)
+        else:
+            model = " · ".join(filter(None, (result["model"], result["effort"])))
+            label = "OpenCode Plan" if which == "opencode" else "Desktop project"
+            text = f"threadId: {result['threadId']}\n{label} · {model}\n\n{result['content']}"
         payload = {"isError": False, "structuredContent": result, "content": [{"type": "text", "text": text}]}
     except Exception as exc:
         msg = "Bridge request failed. Check the App before retrying."

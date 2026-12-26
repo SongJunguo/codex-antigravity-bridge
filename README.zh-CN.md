@@ -1,12 +1,14 @@
 # Codex Antigravity Bridge
 
-[English](README.md) · Ubuntu 候选版 · v0.1.0rc1 · MIT
+[English](README.md) · Ubuntu · main 分支 · MIT
 
 把 Antigravity 对话链接贴给 Codex，就能请 Gemini 根据之前的讨论回答问题。反过来也可以。答复会回到你正在使用的窗口，两个应用各自保留对话记录。
 
 > 请联系这条 Gemini 对话 `<链接>`，问它当初为什么把超时设为 30 秒，再举一个不适用的例子。只问一次，把答复带回来，不修改文件。
 
 两端需要使用本机同一个项目目录。可以接续已有对话，也可以让对方新建对话。通信桥复用桌面客户端的登录状态，无需额外的中转账户、API 密钥或 Skill。
+
+**按对话选择模型**。请使用 main 分支。已发布的 v0.1.0rc1 压缩包仍是原版。要升级已有安装，见[卸载或升级](#卸载或升级)。
 
 ## 安装
 
@@ -41,7 +43,26 @@ python3.12 -IB install.py --live
 
 如果电脑里还装有其他通信桥，可以在提示中点名上表的服务。直接调用工具时，`cwd` 填项目绝对路径，`prompt` 填任务。续聊还需要在 `threadId` 中填原生链接或对话 ID。链接只用于识别本地对话，不能授权访问远程主机。`timeout` 默认 900 秒。如需防止重复投递，每项操作设置唯一的 `requestId`。同一方向的同一编号只接受一次，超时后也是如此。
 
-## 模型和常见问题
+## 实时选择模型
+
+| 发起端 | 无参数查询 | 数据来源 |
+|---|---|---|
+| Codex | `antigravity-app-models` | Antigravity 桌面端当前模型和思考档位分组 |
+| Antigravity | `codex-app-models` | Codex App Server 的分页 `model/list` |
+
+查询不创建对话，也不消耗一次模型生成。返回 `models`、`source`、`defaultModel` 和 `defaultEffort`。顶层默认值属于通信桥。每个选项的 `id`、`name`、`efforts`、`defaultEffort` 来自目标客户端。可见条目不保证还有可用额度。模型列表随账号和客户端变化。
+
+> 在当前项目查询 Antigravity 桌面可用模型。用 Carbon High 新建对话，让它只读审阅引言，先说最重要的一处问题。
+
+> 接着这条 Codex 对话 <链接> 讨论，保留型号，把推理档位改成 high。只给建议。
+
+四个桌面对话工具都接受可选的 `model` 和 `effort`。新建时省略两项使用桥的默认设置。续聊时省略两项，Antigravity 继承最近一次生成记录中的完整型号，Codex 继承线程设置。只传 `effort` 可以在同系列调整档位。原型号不可确认时请明确选择。
+
+- **Antigravity** 优先传完整 `id`，例如 `gemini-4-carbon-high`。若列表提供了档位分组，也可以传 `model=gemini-4-carbon` 和 `effort=high`。每一行代表一个完整选项。同一 `family` 下的其他行对应其他档位。完整型号与所给档位冲突时拒绝发送。
+- **Codex** 使用目录中的具体型号和对应档位，例如 `model=gpt-6.3-astra` 和 `effort=high`。显式指定型号但省略档位时使用该型号的目录默认值。已有窗口持有线程时，必须先在原窗口选择匹配的型号和档位。
+- **核验**。Antigravity 核对本轮桌面生成记录。Codex 核对线程设置，直接启动的轮次还会检查重新路由通知。原窗口排队模式仅核对线程设置及匹配的回复。客户端回执仅反映客户端可见的信息。若未确认选型或投递，检查原对话，不自动重发。
+
+## 默认设置和常见问题
 
 实测默认值为 `gpt-6.3-astra` 的 `ultra` 档和 `gemini-4-neon-xhigh`。请按自己的账号选择可用型号。需要调整时，将 [config.example.toml](config.example.toml) 复制到 `~/.config/codex-antigravity-bridge/config.toml`，编辑后重启两个应用。
 
@@ -58,7 +79,16 @@ python3.12 -IB install.py --live
 
 ## 卸载或升级
 
-关闭客户端，在原版本目录下使用安装时的同一个 Python 解释器执行以下命令。用户设置、回执和对话历史会保留。升级时先卸载旧版，再安装新版。
+关闭客户端，在新版源码根目录用原 Python 解释器执行下列命令。升级支持未自行改动的 v0.1.0rc1 和此前的 d1eab38 版。运行文件或注册不匹配时会停止，原有配置、回执和历史会保留。
+
+```sh
+python3.12 -IB install.py --upgrade
+python3.12 -IB install.py --doctor
+# 仅在已安装可选 OpenCode 扩展时执行下一条
+python3.12 -IB install_opencode.py --upgrade
+```
+
+重启两个客户端后执行 `python3.12 -IB install.py --live`。要卸载，请关闭客户端，在与已安装版本匹配的源码目录执行下列命令。
 
 ```sh
 python3.12 -IB install.py --uninstall

@@ -38,7 +38,7 @@ A new request can include `timeout` in seconds (15–1750, default 900) and a un
 
 ## OpenCode → either desktop
 
-This opt-in direction requires the original desktop bridge installed and working. Select exactly one destination for a standalone Plan request. Only its two desktop tools are added to the allowed tools for this invocation. A desktop agent can act with its own project permissions. Only request actions you authorize.
+This opt-in direction requires the original desktop bridge installed and working. Select exactly one destination for a standalone Plan request. This invocation grants access to the selected desktop’s model list, new chat and reply tools. The sender’s `--model` flag selects the OpenCode model. Specify the destination model and effort in the question. A desktop agent can act with its own project permissions. Only request actions you authorize.
 
 ```sh
 sender="$HOME/.local/share/codex-antigravity-bridge-opencode/runtime/opencode_peer.py"
@@ -50,4 +50,4 @@ Use `antigravity` instead of `codex` for Gemini. To resume a desktop conversatio
 
 ## Remove
 
-From the matching checkout run `python3.12 -IB install_opencode.py --uninstall`. The original bridge, local conversations and receipts are retained. Before upgrading, uninstall with the old checkout. Review conflicts if local files differ.
+From the matching checkout run `python3.12 -IB install_opencode.py --uninstall`. The original bridge, local conversations and receipts are retained. To update the unmodified d1eab38 extension, run `python3.12 -IB install_opencode.py --upgrade` from the new checkout, then `python3.12 -IB install_opencode.py --doctor`. Review conflicts if local files differ.

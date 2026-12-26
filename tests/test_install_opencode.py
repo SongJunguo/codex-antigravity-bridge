@@ -33,6 +33,8 @@ class OpenCodeInstallTests(unittest.TestCase):
 
     def test_standalone_registration_and_tools(self):
         self.install("--doctor", ok=False)
+        self.install("--upgrade", ok=False)
+        self.assertFalse(self.files())
         self.install()
         self.install("--doctor")
         self.assertFalse(self.mcp.with_name("config.json").exists())
@@ -74,6 +76,7 @@ class OpenCodeInstallTests(unittest.TestCase):
         self.install()
         installed = self.files()
         self.install()
+        self.install("--upgrade")
         self.assertEqual(self.files(), installed)
         self.install("--doctor", base=True)
         self.install("--uninstall")
@@ -105,6 +108,7 @@ class OpenCodeInstallTests(unittest.TestCase):
                 before = self.files()
                 self.install("--doctor", ok=False)
                 self.install("--uninstall", ok=False)
+                self.install("--upgrade", ok=False)
                 self.assertEqual(self.files(), before)
                 path.write_bytes(original)
         shared = self.home / "shared.toml"
@@ -112,6 +116,7 @@ class OpenCodeInstallTests(unittest.TestCase):
         self.codex.symlink_to(shared)
         before = self.files()
         self.install("--uninstall", ok=False)
+        self.install("--upgrade", ok=False)
         self.assertEqual(self.files(), before)
         self.assertTrue(self.codex.is_symlink())
 

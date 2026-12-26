@@ -12,16 +12,14 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
+import agy_models
+from agy_models import AppError
 import agy_projects
 from settings import AGENTAPI, AGY_MODEL, SOCKET as SOCK
 
 HOME = Path.home()
 APP = HOME / ".gemini/antigravity"
 LIMIT = 1024 * 1024
-
-
-class AppError(RuntimeError):
-    pass
 
 
 def canonical(value):
@@ -34,29 +32,32 @@ def canonical(value):
 
 
 def rpc(method, payload):
-    if method not in ("GetConversation", "CreateConversation"):
+    picker = method == "GetCascadeModelConfigData"
+    if not picker and method not in ("GetConversation", "CreateConversation"):
         raise AppError("Unsupported App operation")
     addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "")
     token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "")
     host, _, port = addr.rpartition(":")
     if host not in {"localhost", "127.0.0.1", "[::1]"} or not port.isdecimal() or not token:
         raise AppError("Desktop sidecar is missing its local service connection")
+    service = "/exa.language_server_pb.LanguageServerService/" if picker else "/product.v1.ConversationService/"
+    header = "x-codeium-csrf-token" if picker else "x-antigravity-csrf-token"
     conn = http.client.HTTPConnection(host.strip("[]"), int(port), timeout=12)
     try:
         conn.request(
             "POST",
-            "/product.v1.ConversationService/" + method,
+            service + method,
             body=json.dumps(payload).encode(),
             headers={
                 "Content-Type": "application/json",
                 "Connect-Protocol-Version": "1",
-                "x-antigravity-csrf-token": token,
+                header: token,
             },
         )
         response = conn.getresponse()
         if response.status != 200:
             raise AppError(f"Antigravity {method} returned HTTP {response.status}")
-        return json.loads(response.read(LIMIT))
+        return json.loads(response.read(8 * LIMIT if picker else LIMIT))
     finally:
         conn.close()
 
@@ -77,9 +78,27 @@ def describe(conversation, project, expected=None):
     }
 
 
+def _catalog():
+    try:
+        return agy_models.catalog(rpc("GetCascadeModelConfigData", {}), AGY_MODEL)
+    except (OSError, http.client.HTTPException, ValueError, TypeError, AttributeError):
+        raise AppError("Cannot read the Antigravity desktop model picker") from None
+
+
+def models():
+    result = request({"op": "models"})
+    if result.get("source") != "antigravity-app" or not result.get("models"):
+        raise AppError("Refresh the Antigravity desktop bridge to list models")
+    if result.get("defaultModel") != AGY_MODEL:
+        raise AppError("Desktop default changed. Restart the Antigravity sidecar and MCP")
+    return result
+
+
 def dispatch(request):
     if Path(os.environ.get("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")).resolve().parent.parent.parent != APP:
         raise AppError("Requires the desktop App sidecar")
+    if request == {"op": "models"}:
+        return _catalog()
     root = Path(request["cwd"])
     if not root.is_absolute() or not root.is_dir() or root.resolve() != root:
         raise AppError("Use the absolute registered workspace")
@@ -90,14 +109,14 @@ def dispatch(request):
     if not binding:
         raise AppError("Register this folder in the Antigravity App first")
     project = binding["id"]
-    if request.get("model", AGY_MODEL) != AGY_MODEL:
-        raise AppError("Model changed. Restart the Antigravity sidecar and MCP")
     op = request["op"]
+    if op in ("create", "send"):
+        model, _ = agy_models.select(_catalog(), request.get("model", AGY_MODEL))
     if op == "create":
         title = request.get("title") or "Codex Antigravity Bridge"
         if not isinstance(title, str) or not title.isprintable() or len(title) > 100:
             raise AppError("Invalid conversation title")
-        data = rpc("CreateConversation", {"projectId": project, "title": title, "model": AGY_MODEL})
+        data = rpc("CreateConversation", {"projectId": project, "title": title, "model": model})
         return describe(data["conversation"], project)
     if op not in {"get", "send"}:
         raise AppError("Unknown desktop operation")
@@ -117,7 +136,7 @@ def dispatch(request):
     ):
         raise AppError("Invalid message or length")
     p = subprocess.run(
-        [AGENTAPI, "send-message", "--as-user", "--model=" + AGY_MODEL, tid, message],
+        [AGENTAPI, "send-message", "--as-user", "--model=" + model, tid, message],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         timeout=22,
@@ -210,7 +229,20 @@ def _check_workspace(tid, cwd):
         raise AppError("Antigravity thread workspace could not be matched to cwd")
 
 
-def _snapshot(tid, after=None, prompt=None):
+def _previous_model(tid, gen):
+    """Only read the most recent generation tag of this verified local thread."""
+    db = _db_path(tid)
+    if gen >= 0 and db.is_file() and not db.is_symlink():
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as con:
+            row = con.execute("SELECT data FROM gen_metadata WHERE idx=?", (gen,)).fetchone()
+            if row:
+                model = _field(row[0], 3, 28).decode("utf-8")
+                if agy_models.ID.fullmatch(model):
+                    return model
+    raise AppError("No verified prior model for this conversation. Specify a model explicitly")
+
+
+def _snapshot(tid, after=None, prompt=None, model=AGY_MODEL):
     db = _db_path(tid)
     if db.is_symlink():
         raise AppError("Unexpected conversation file")
@@ -244,12 +276,12 @@ def _snapshot(tid, after=None, prompt=None):
         if not content.strip():
             return None
         actual = con.execute("SELECT data FROM gen_metadata WHERE idx=?", (gen,)).fetchone()[0]
-        if _field(actual, 3, 28) != AGY_MODEL.encode():
-            raise AppError("Configured model was not confirmed in the desktop receipt; check the App")
+        if _field(actual, 3, 28) != model.encode():
+            raise AppError("Requested model was not confirmed in the desktop receipt. Do not resend")
         return str(users[0][0]), content.decode("utf-8")
 
 
-def run(prompt, cwd, thread_id=None, *, timeout=480, title=None):
+def run(prompt, cwd, thread_id=None, *, timeout=480, title=None, model=None, effort=None):
     from codex_desktop import _lock
 
     root = str(cwd)
@@ -260,18 +292,22 @@ def run(prompt, cwd, thread_id=None, *, timeout=480, title=None):
     submitted = False
     try:
         if tid is None:
-            created = request(dict(op="create", cwd=root, title=title, model=AGY_MODEL))
+            model, effort = agy_models.select(models(), model, effort)
+            created = request(dict(op="create", cwd=root, title=title, model=model))
             tid = canonical(created["threadId"])
         with _lock(tid):
-            get = dict(op="get", cwd=root, threadId=tid, model=AGY_MODEL)
+            get = dict(op="get", cwd=root, threadId=tid)
             initial = request(get)
             if initial["state"] != "RUN_STATE_IDLE":
                 raise AppError("Antigravity conversation busy; not sent")
             if thread_id is not None:
                 _check_workspace(tid, root)
             before = _snapshot(tid)
+            if thread_id is not None:
+                previous = _previous_model(tid, before[1]) if model is None else None
+                model, effort = agy_models.select(models(), model, effort, previous)
             submitted = True
-            response = request(dict(get, op="send", prompt=prompt, updated=initial["updated"]))
+            response = request(dict(get, op="send", model=model, prompt=prompt, updated=initial["updated"]))
             if not response.get("enqueued"):
                 raise AppError("Delivery uncertain; check the App before retrying")
             stable = None
@@ -282,7 +318,7 @@ def run(prompt, cwd, thread_id=None, *, timeout=480, title=None):
                     stable = None
                     continue
                 try:
-                    result = _snapshot(tid, before, prompt)
+                    result = _snapshot(tid, before, prompt, model)
                 except sqlite3.OperationalError:
                     result = None
                 if result is None:
@@ -297,8 +333,8 @@ def run(prompt, cwd, thread_id=None, *, timeout=480, title=None):
                     threadId=tid,
                     turnId=turn,
                     content=content,
-                    model=AGY_MODEL,
-                    effort="xhigh" if AGY_MODEL == "gemini-4-neon-xhigh" else "",
+                    model=model,
+                    effort=effort,
                     cwd=root,
                     transport="antigravity-app-sidecar",
                     projectMatched=True,

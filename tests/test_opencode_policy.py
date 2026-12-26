@@ -37,7 +37,7 @@ class ReviewPolicyTests(unittest.TestCase):
             self.assertEqual(list(cfg["mcp"]["servers"]), ["cab-" + name])
             self.assertEqual([r["action"] for r in cfg["agents"]["plan"]["permissions"]
                               if r["action"].startswith("cab-")],
-                             [f"cab-{name}_{name}-app", f"cab-{name}_{name}-app-reply"])
+                             [f"cab-{name}_{name}-app", f"cab-{name}_{name}-app-reply", f"cab-{name}_{name}-app-models"])
         for marker in ("CAB_CHILD", "ARIS_DEBATE_CHILD"):
             with patch.dict(os.environ, {marker: "1"}):
                 request = {"id": 1, "method": "tools/list"}

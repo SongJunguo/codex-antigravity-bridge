@@ -6,6 +6,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import select
 import subprocess
 import time
@@ -262,14 +263,94 @@ def _last_turn(rpc, tid):
     return turn["id"]
 
 
+def _identifier(value, *, effort=False):
+    pattern = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}" if effort else r"[a-zA-Z0-9][a-zA-Z0-9_./:+-]{0,191}"
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        raise DesktopError("model", "Invalid Codex model or effort identifier")
+    return value
+
+
+def _catalog(rpc):
+    """The app-server model slug is the selector. Do not expose unrelated provider metadata."""
+    rows, seen = {}, set()
+    params = {"limit": 100}
+    while True:
+        page = rpc.call("model/list", dict(params))
+        for row in page["data"]:
+            if row.get("hidden"):
+                continue
+            slug = _identifier(row.get("model") or row["id"])
+            efforts = [_identifier(e["reasoningEffort"], effort=True) for e in row["supportedReasoningEfforts"]]
+            default = row.get("defaultReasoningEffort")
+            if default is not None:
+                _identifier(default, effort=True)
+            name = row.get("displayName")
+            if not isinstance(name, str) or not name.isprintable() or not 0 < len(name) <= 192:
+                name = slug
+            info = {"id": slug, "name": name, "efforts": efforts, "defaultEffort": default}
+            if rows.setdefault(slug, info) != info:
+                raise DesktopError("model", "Conflicting Codex model entries")
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            return rows
+        if not isinstance(cursor, str) or not cursor or cursor in seen or len(seen) >= 100:
+            raise DesktopError("protocol", "Invalid Codex model pagination")
+        seen.add(cursor)
+        params["cursor"] = cursor
+
+
+def models():
+    """Query the native picker without opening or resuming a conversation."""
+    try:
+        with _connect(time.monotonic() + 30) as (rpc, _):
+            return {
+                "models": list(_catalog(rpc).values()),
+                "defaultModel": CODEX_MODEL,
+                "defaultEffort": CODEX_EFFORT,
+                "source": "codex-app-server",
+            }
+    except OSError:
+        raise DesktopError("transport", "Codex desktop executable or transport is unavailable") from None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise DesktopError("protocol", "Unexpected Codex model catalog") from None
+
+
+def _selection(rpc, existing, model, effort):
+    # Keep configured or inherited pairs working even for a private model outside the picker.
+    inherited = CODEX_MODEL if existing is None else existing.get("model")
+    if model is None and not inherited:
+        raise DesktopError("model", "Cannot determine the original Codex model. Specify model explicitly")
+    selected = _identifier(inherited if model is None else model)
+    if model is None and effort is None:
+        previous = CODEX_EFFORT if existing is None else existing.get("reasoningEffort")
+        if previous is not None:
+            return selected, _identifier(previous, effort=True)
+    entry = _catalog(rpc).get(selected)
+    if not entry:
+        raise DesktopError("model", "Selected Codex model is unavailable. Check codex-app-models")
+    if effort is None:
+        effort = entry["defaultEffort"]
+    if effort is None and not entry["efforts"]:
+        return selected, None
+    effort = _identifier(effort, effort=True)
+    if effort not in (entry["efforts"] or [entry["defaultEffort"]]):
+        raise DesktopError("model", "Unsupported effort for this Codex model. Check codex-app-models")
+    return selected, effort
+
+
 def _start(rpc, root, tid, model, effort):
-    opts = {"model": model, "config": {"model_reasoning_effort": effort}}
-    if tid is None:
-        state = rpc.call("thread/start", dict(opts, cwd=str(root), ephemeral=False))
-    else:
+    existing = None
+    if tid is not None:
         existing = rpc.call("thread/read", {"threadId": tid, "includeTurns": False})["thread"]
         _check_thread(existing, root, tid)
         before = _last_turn(rpc, tid)
+    model, effort = _selection(rpc, existing, model, effort)
+    opts = {"model": model}
+    if effort is not None:
+        opts["config"] = {"model_reasoning_effort": effort}
+    if tid is None:
+        state = rpc.call("thread/start", dict(opts, cwd=str(root), ephemeral=False))
+    else:
         try:
             state = rpc.call("thread/resume", dict(opts, threadId=tid, excludeTurns=True))
         except DesktopError as exc:
@@ -278,7 +359,7 @@ def _start(rpc, root, tid, model, effort):
             # No prompt has been submitted. The UI owns the session even if
             # the latest turn is complete. Its queue inherits its own model.
             _verify_owner(rpc, root, tid, model, effort, before)
-            return tid, before
+            return tid, before, model, effort
         if before != _last_turn(rpc, tid):
             raise DesktopError("busy", "Codex thread changed during resume")
     _check_thread(state["thread"], root, tid)
@@ -286,7 +367,7 @@ def _start(rpc, root, tid, model, effort):
         raise DesktopError("cwd", "Codex working directory differs from the target")
     if state["model"] != model or state.get("reasoningEffort") != effort:
         raise DesktopError("model", "Requested Codex model or effort did not take effect")
-    return _uuid(state["thread"]["id"]), None
+    return _uuid(state["thread"]["id"]), None, model, effort
 
 
 def _verify_owner(rpc, root, tid, model, effort, expected):
@@ -362,7 +443,7 @@ def _queued_reply(rpc, tid, previous, prompt):
     raise DesktopError("timeout", "Queued message may still be pending. Do not resend")
 
 
-def run(prompt, cwd, thread_id=None, *, timeout=480, model=CODEX_MODEL, effort=CODEX_EFFORT):
+def run(prompt, cwd, thread_id=None, *, timeout=480, model=None, effort=None):
     """Start or resume one persistent desktop-backed turn. No fallback or automatic retry."""
     tid = turn_id = None
     submitted = False
@@ -380,7 +461,7 @@ def run(prompt, cwd, thread_id=None, *, timeout=480, model=CODEX_MODEL, effort=C
             raise DesktopError("timeout", "Expected a finite positive timeout")
         with _lock(tid), ExitStack() as locks, _connect(time.monotonic() + timeout) as (rpc, transport):
             # A new thread only gets its ID after thread/start.
-            tid, queue_after = _start(rpc, root, tid, model, effort)
+            tid, queue_after, model, effort = _start(rpc, root, tid, model, effort)
             if thread_id is None:
                 locks.enter_context(_lock(tid))
             submitted = True  # From this boundary delivery is uncertain on transport failure.

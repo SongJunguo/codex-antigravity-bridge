@@ -2,6 +2,7 @@
 """Install the two local MCP entries and the Antigravity App sidecar."""
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -18,7 +19,13 @@ GEMINI = HOME / ".gemini/config"
 SIDECAR = GEMINI / "sidecars" / NAME / "sidecar.json"
 CODEX = HOME / ".codex/config.toml"
 PYTHON = sys.executable
-MODULES = ("bridge", "settings", "desktop_tools", "codex_desktop", "agy_desktop", "agy_projects", "host")
+MODULES = ("agy_models", "settings", "agy_projects", "agy_desktop", "codex_desktop", "desktop_tools", "host", "bridge")
+# Complete installed module sets, not a mix of files from different versions.
+# Reproduce in a pristine installation with (export LC_ALL=C; sha256sum *.py | sha256sum).
+PREVIOUS = {
+    "03639ed8defd5a6dfa642e0bf1a389d881399a3c197ae21af7463b891b1564d7",  # v0.1.0rc1
+    "b8aab459c885e4f4b63a0f1ac19ec5b02dcb61345a5f226494650508d12d7264",  # d1eab38
+}
 
 
 def require(condition, message):
@@ -121,7 +128,30 @@ def codex_entry(installed, remove):
     return CODEX, before, (text + block).encode()
 
 
-def plan_changes(remove=False, doctor=False):
+def runtime_plan(runtime, modules, installed, remove, upgrade, previous):
+    plan = []
+    for module in modules:
+        source = SOURCE / (module + ".py")
+        require(source.is_file() and not source.is_symlink(), f"Missing source: {source.name}")
+        path = runtime / source.name
+        before, content = read(path), source.read_bytes()
+        if not upgrade:
+            require(before == (content if installed else None), f"Changed or conflicting file: {path}")
+        plan.append((path, before, None if remove else content))
+    if upgrade:
+        require(set(runtime.glob("*.py")) == {path for path, old, _ in plan if old is not None},
+                "Unexpected Python modules in the runtime. No files updated.")
+    if upgrade and any(before != after for _, before, after in plan):
+        manifest = "".join(
+            f"{hashlib.sha256(before).hexdigest()}  {path.name}\n"
+            for path, before, _ in sorted(plan) if before is not None
+        )
+        require(hashlib.sha256(manifest.encode()).hexdigest() in previous,
+                "Unknown or locally changed installation. No files updated.")
+    return plan
+
+
+def plan_changes(remove=False, doctor=False, upgrade=False):
     sidecar = {
         "display_name": "Codex Antigravity Bridge",
         "description": "Continue local project conversations from Codex.",
@@ -129,20 +159,14 @@ def plan_changes(remove=False, doctor=False):
         "args": ["-IB", str(RUNTIME / "host.py")],
         "restart_policy": "on-failure",
     }
-    files = {SIDECAR: encode(sidecar)}
-    for module in MODULES:
-        src = SOURCE / (module + ".py")
-        require(src.is_file() and not src.is_symlink(), f"Missing source: {src.name}")
-        files[RUNTIME / src.name] = src.read_bytes()
     installed = read(RUNTIME / "bridge.py") is not None
     if not installed:
-        require(not remove and not doctor, "Not installed")
+        require(not remove and not doctor and not upgrade, "Not installed")
         require(not PREFIX.exists() and not SIDECAR.parent.exists(), "Destination exists, inspect before installing")
-    plan = []
-    for path, content in files.items():
-        before = read(path)
-        require(before == (content if installed else None), f"Changed or conflicting file: {path}")
-        plan.append((path, before, None if remove else content))
+    before, content = read(SIDECAR), encode(sidecar)
+    require(before == (content if installed else None), f"Changed or conflicting file: {SIDECAR}")
+    plan = [(SIDECAR, before, None if remove else content)]
+    plan += runtime_plan(RUNTIME, MODULES, installed, remove, upgrade, PREVIOUS)
     entry = {"command": PYTHON, "args": ["-IB", str(RUNTIME / "bridge.py"), "codex"], "timeoutSeconds": 1860}
     plan += [
         codex_entry(installed, remove),
@@ -169,6 +193,7 @@ def diagnose(live):
             raise ValueError("Start the Antigravity App and enable its bridge sidecar") from exc
         require(health.get("bridgeVersion") == settings.VERSION and health.get("product") == "antigravity"
                 and health.get("service") and health.get("agentapi"), "Check the Antigravity sidecar")
+        require(health.get("modelSelection") is True, "Restart the Antigravity sidecar to enable model selection")
         print("Sidecar ready. No model request sent.")
 
 
@@ -178,11 +203,12 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--doctor", action="store_true", help="Check installed files and registrations")
     group.add_argument("--live", action="store_true", help="Also check the running sidecar, without sending a prompt")
+    group.add_argument("--upgrade", action="store_true", help="Upgrade an unmodified desktop bridge in place")
     group.add_argument("--uninstall", action="store_true", help="Remove only this release and its registrations")
     args = parser.parse_args()
     require(sys.platform == "linux", "This preview requires Linux")
     doctor = args.doctor or args.live
-    plan = plan_changes(args.uninstall, doctor)
+    plan = plan_changes(args.uninstall, doctor, args.upgrade)
     if doctor:
         diagnose(args.live)
         return
@@ -192,6 +218,8 @@ def main():
             if not any(folder.iterdir()):
                 folder.rmdir()
         print("Removed bridge. User settings, receipts and conversations are preserved.")
+    elif args.upgrade:
+        print("Desktop bridge up to date. Restart both apps, then run install.py --live.")
     else:
         print("Installed. Restart both apps, then run install.py --live.")
 

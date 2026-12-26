@@ -44,6 +44,72 @@ class DesktopTests(unittest.TestCase):
             call = dict(req, method="tools/call", params={"name": "codex-app"})
             self.assertIn("error", bridge.dispatch("codex", call))
 
+    def test_read_only_app_catalog(self):
+        catalog = {
+            "models": [{"id": "next-1", "name": "New", "efforts": ["deep"], "defaultEffort": "deep"}],
+            "defaultModel": "next-1", "defaultEffort": "deep", "source": "test",
+        }
+        for name, adapter in (("antigravity", agy), ("codex", codex)):
+            tool = name + "-app-models"
+            definitions = {t["name"]: t for t in tools.definitions(name)}
+            self.assertTrue(definitions[tool]["annotations"]["readOnlyHint"])
+            self.assertEqual(definitions[tool]["inputSchema"]["properties"], {})
+            request = {"id": 2, "method": "tools/call", "params": {"name": tool}}
+            with (
+                self.subTest(name=name),
+                patch.dict(os.environ, {"ARIS_DEBATE_CHILD": "0", "CAB_CHILD": "0"}),
+                patch.object(bridge, "STATE", self.state),
+                patch.object(adapter, "models", return_value=catalog, create=True) as models,
+                patch.object(adapter, "run") as run,
+            ):
+                result = bridge.dispatch(name, request)["result"]
+                self.assertFalse(result["isError"])
+                self.assertEqual(result["structuredContent"], catalog)
+                self.assertEqual(json.loads(result["content"][0]["text"]), catalog)
+                for bad in ({"prompt": "invalid"}, {"cwd": str(self.root)}, [], None):
+                    self.assertTrue(tools.handle(name, tool, bad, 3, self.state, self.fail)["result"]["isError"])
+                models.assert_called_once_with()
+                run.assert_not_called()
+                self.assertFalse(list(self.state.rglob("*.json")))
+
+    def test_catalog_unexpected_error_is_private(self):
+        with patch.object(codex, "models", side_effect=ValueError("private config"), create=True):
+            answer = tools.handle("codex", "codex-app-models", {}, 1, self.state, self.fail)
+        self.assertTrue(answer["result"]["isError"])
+        self.assertNotIn("private config", json.dumps(answer))
+
+    def test_optional_model_and_effort_forwarding(self):
+        for name, adapter in (("antigravity", agy), ("codex", codex)):
+            for reply in (False, True):
+                tool = name + ("-app-reply" if reply else "-app")
+                spec = next(t["inputSchema"] for t in tools.definitions(name) if t["name"] == tool)
+                for key in ("model", "effort"):
+                    self.assertIn(key, spec["properties"])
+                    self.assertNotIn("enum", spec["properties"][key])
+                    self.assertNotIn(key, spec["required"])
+                for options in ({}, {"model": "new-2"}, {"effort": "deep"},
+                                {"model": "vendor/future-2.1", "effort": "deep"}):
+                    args = dict(self.args, requestId=uuid.uuid4().hex, **options)
+                    if reply:
+                        args["threadId"] = self.id
+                    turn = dict(threadId=self.id, turnId="1", cwd=str(self.root),
+                                model="new-2", effort="deep", content="answer")
+                    with self.subTest(tool=tool, options=options), patch.object(adapter, "run", return_value=turn) as run:
+                        result = tools.handle(name, tool, args, 1, self.state, lambda _: None)["result"]
+                        self.assertFalse(result["isError"])
+                        run.assert_called_once_with("hello", self.root.resolve(), args.get("threadId"), timeout=900, **options)
+
+    def test_invalid_selection_precedes_receipt_and_delivery(self):
+        for name, adapter in (("antigravity", agy), ("codex", codex)):
+            with patch.object(adapter, "run") as run:
+                for key in ("model", "effort"):
+                    for bad in (None, "", False, 1, {}, [], "--option", "bad\n", "a b", "x" * 193):
+                        args = dict(self.args, **{key: bad})
+                        result = tools.handle(name, name + "-app", args, 1, self.state, lambda _: None)
+                        self.assertTrue(result["result"]["isError"])
+                run.assert_not_called()
+        self.assertFalse(list(self.state.rglob("*.json")))
+
     def test_native_links(self):
         for url in [
             "https://antigravity.google.com/u/1/remote/r/test/c/" + self.id + "?project=p",
@@ -81,7 +147,7 @@ class DesktopTests(unittest.TestCase):
             for args in [
                 self.args,
                 dict(self.args, threadId=self.id, cwd="."),
-                dict(self.args, threadId=self.id, model="x"),
+                dict(self.args, threadId=self.id, model="--option"),
             ]:
                 r = tools.handle("codex", "codex-app-reply", args, 1, self.state, lambda _: None)
                 self.assertTrue(r["result"]["isError"])
@@ -151,7 +217,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNone(agy._snapshot(self.id, before, "你好"))
         db.execute("INSERT INTO gen_metadata VALUES (?,?)", (1, field(3, field(28, "flash"))))
         add(5, 15, reply)
-        with self.assertRaisesRegex(agy.AppError, "Configured model"):
+        with self.assertRaisesRegex(agy.AppError, "Requested model"):
             agy._snapshot(self.id, before, "你好")
         add(6, 14, user)
         with self.assertRaisesRegex(agy.AppError, "overlapping"):

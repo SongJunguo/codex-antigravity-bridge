@@ -31,6 +31,7 @@ class Handler(socketserver.StreamRequestHandler):
                     "status": "ready",
                     "version": 2,
                     "bridgeVersion": VERSION,
+                    "modelSelection": True,
                     "product": Path(os.getenv("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "")).parent.parent.parent.name,
                     "service": bool(
                         os.getenv("ANTIGRAVITY_LS_ADDRESS") and os.getenv("ANTIGRAVITY_CSRF_TOKEN")

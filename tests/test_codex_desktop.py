@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runtime"))
 import codex_desktop as desktop
 
 MODEL, EFFORT = "example-model", "medium"
+ALTERNATE = "vendor/future-model:2"
 ANSWER = "首行\n" + ("123汉" * 30000) + "完整末行"
 
 
@@ -25,6 +26,7 @@ def peer():
     case, cwd, tid, turn = sys.argv[2:]
     thread = {"id": tid, "cwd": cwd, "status": {"type": "idle"}}
     reads = 0
+    thread.update(model=MODEL, reasoningEffort=EFFORT)
     for raw in sys.stdin:
         req = json.loads(raw)
         method = req.get("method")
@@ -34,9 +36,43 @@ def peer():
             value = {}
         elif method == "initialized" or not method:
             continue
+        elif method == "model/list":
+            if "cursor" not in req["params"]:
+                value = {
+                    "data": [
+                        {"id": "hidden", "hidden": True},
+                        {
+                            "id": MODEL,
+                            "model": MODEL,
+                            "displayName": "Example",
+                            "description": "SECRET_FAKE",
+                            "supportedReasoningEfforts": [
+                                {"reasoningEffort": v} for v in (EFFORT, "high")
+                            ],
+                            "defaultReasoningEffort": "high",
+                        },
+                    ],
+                    "nextCursor": "second-page",
+                }
+            else:
+                assert req["params"]["cursor"] == "second-page"
+                value = {
+                    "data": [{
+                        "id": "not-the-slug",
+                        "model": ALTERNATE,
+                        "displayName": "Future",
+                        "supportedReasoningEfforts": [{"reasoningEffort": "balanced"}, {"reasoningEffort": "fast"}],
+                        "defaultReasoningEffort": "balanced",
+                    }],
+                    "nextCursor": "second-page" if case == "repeat-cursor" else None,
+                }
         elif method == "thread/read":
-            if case.startswith("owner"):
-                thread.update(model=MODEL, reasoningEffort="high" if case == "owner-model" else EFFORT)
+            if case == "owner-model" and reads:
+                thread["reasoningEffort"] = "high"
+            if case in {"inherit", "owner-inherit"}:
+                thread.update(model=ALTERNATE, reasoningEffort="fast")
+            if case == "unknown-model":
+                thread["model"] = None
             if case == "missing":
                 send(id=req["id"], error={"code": -32600, "message": "SECRET_FAKE"})
                 continue
@@ -92,8 +128,10 @@ def peer():
             value = {
                 "thread": thread,
                 "cwd": cwd,
-                "model": MODEL,
-                "reasoningEffort": "high" if case == "effort" else EFFORT,
+                "model": "unwanted" if case == "bad-model" else req["params"]["model"],
+                "reasoningEffort": (
+                    "high" if case == "effort" else req["params"]["config"]["model_reasoning_effort"]
+                ),
             }
             if case == "wrong-id":
                 thread["id"] = str(uuid4())
@@ -145,10 +183,11 @@ class DesktopTest(unittest.TestCase):
         self.root = Path(temporary.name) / "paper space 测"
         self.root.mkdir()
         self.tid, self.turn = str(uuid4()), str(uuid4())
+        self.enterContext(patch.multiple(desktop, CODEX_MODEL=MODEL, CODEX_EFFORT=EFFORT))
         self.enterContext(patch.object(desktop, "STATE", self.root.parent / "state"))
         self.trace = self.root / "rpc.jsonl"
 
-    def run_case(self, case, *, new=False, timeout=4):
+    def run_case(self, case, *, new=False, timeout=4, **selection):
         command = [
             sys.executable,
             "-IB",
@@ -161,13 +200,10 @@ class DesktopTest(unittest.TestCase):
         ]
         env = {"HOME": str(self.root.parent)}
         with patch.object(desktop, "_launch", return_value=(command, env, "stub")):
+            if case == "catalog":
+                return desktop.models()
             return desktop.run(
-                "测试\n" + ANSWER,
-                self.root,
-                None if new else self.tid,
-                timeout=timeout,
-                model=MODEL,
-                effort=EFFORT,
+                "测试\n" + ANSWER, self.root, None if new else self.tid, timeout=timeout, **selection
             )
 
     def sent(self):
@@ -206,6 +242,61 @@ class DesktopTest(unittest.TestCase):
             self.assertNotIn("approvalPolicy", requests["turn/start"])
             self.trace.unlink()
 
+    def test_model_picker_pages_and_public_fields_only(self):
+        catalog = self.run_case("catalog")
+        self.assertEqual((catalog["defaultModel"], catalog["defaultEffort"]), (MODEL, EFFORT))
+        self.assertEqual([row["id"] for row in catalog["models"]], [MODEL, ALTERNATE])
+        self.assertEqual(catalog["models"][1], {
+            "id": ALTERNATE, "name": "Future", "efforts": ["balanced", "fast"], "defaultEffort": "balanced"
+        })
+        self.assertNotIn("SECRET_FAKE", json.dumps(catalog))
+        self.assertEqual([v["method"] for v in self.sent()], ["initialize", "initialized", "model/list", "model/list"])
+
+    def test_model_and_effort_selection(self):
+        for new, case, selection, expected in [
+            (True, "new", {"model": ALTERNATE}, (ALTERNATE, "balanced")),
+            (True, "new", {"effort": "high"}, (MODEL, "high")),
+            (False, "inherit", {}, (ALTERNATE, "fast")),
+            (False, "inherit", {"effort": "balanced"}, (ALTERNATE, "balanced")),
+            (False, "inherit", {"model": MODEL}, (MODEL, "high")),
+            (False, "switch", {"model": ALTERNATE, "effort": "fast"}, (ALTERNATE, "fast")),
+        ]:
+            with self.subTest(new=new, case=case, selection=selection):
+                result = self.run_case(case, new=new, **selection)
+                self.assertEqual((result["model"], result["effort"]), expected)
+                calls = {r["method"]: r.get("params") for r in self.sent()}
+                opts = calls["thread/start" if new else "thread/resume"]
+                self.assertEqual((opts["model"], opts["config"]["model_reasoning_effort"]), expected)
+                self.assertEqual((calls["turn/start"]["model"], calls["turn/start"]["effort"]), expected)
+            self.trace.unlink()
+
+    def test_missing_model_or_bad_effort_refused_before_submission(self):
+        for case, selection in [
+            ("unknown-model", {}),
+            ("invalid", {"model": "hidden"}),
+            ("invalid", {"model": ALTERNATE, "effort": EFFORT}),
+            ("invalid", {"model": ALTERNATE, "effort": ""}),
+            ("invalid", {"model": "vendor/kind\n"}),
+            ("repeat-cursor", {"model": ALTERNATE}),
+        ]:
+            with self.subTest(case=case, selection=selection):
+                with self.assertRaises(desktop.DesktopError) as err:
+                    self.run_case(case, **selection)
+                self.assertFalse(err.exception.submitted)
+                methods = {r["method"] for r in self.sent()}
+                self.assertFalse({"thread/resume", "thread/start", "turn/start"} & methods)
+            self.trace.unlink()
+
+    def test_owner_inheritance_and_switch_protection(self):
+        with patch.object(desktop, "_queue_once") as queue:
+            result = self.run_case("owner-inherit")
+            queue.assert_called_once()
+            self.assertEqual((result["model"], result["effort"]), (ALTERNATE, "fast"))
+            with self.assertRaises(desktop.DesktopError) as err:
+                self.run_case("owner-inherit", model=MODEL, effort=EFFORT)
+            self.assertFalse(err.exception.submitted)
+            queue.assert_called_once()
+
     def test_refuse_before_turn(self):
         for case, code in [
             ("active", "busy"),
@@ -213,6 +304,7 @@ class DesktopTest(unittest.TestCase):
             ("wrong-cwd", "cwd"),
             ("concurrent", "busy"),
             ("effort", "model"),
+            ("bad-model", "model"),
             ("wrong-id", "id"),
             ("archive", "inactive"),
             ("missing", "rpc"),

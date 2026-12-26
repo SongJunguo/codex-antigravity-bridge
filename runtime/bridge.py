@@ -51,7 +51,7 @@ def dispatch(peer, message):
         name = params.get("name")
         if not any(name == t["name"] for t in tools):
             return error(rid, -32602, "Unknown or unavailable desktop tool")
-        return desktop_tools.handle(peer, name, params.get("arguments"), rid, STATE, validate_root)
+        return desktop_tools.handle(peer, name, params.get("arguments", {}), rid, STATE, validate_root)
     else:
         return error(rid, -32601, "Method not found")
     return {"jsonrpc": "2.0", "id": rid, "result": result}

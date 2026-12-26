@@ -1,5 +1,7 @@
 """Install and exercise both MCP registrations in a disposable home, offline."""
 
+import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -60,7 +62,46 @@ class InstallTests(unittest.TestCase):
                 self.assertEqual([r["id"] for r in replies], [1, 2])
                 self.assertIn("tools", replies[0]["result"]["capabilities"])
                 names = [t["name"] for t in replies[1]["result"]["tools"]]
-                self.assertCountEqual(names, [target + "-app", target + "-app-reply"])
+                self.assertCountEqual(names, [target + "-app", target + "-app-reply", target + "-app-models"])
+
+    def test_upgrade_only_recognizes_installed_bridge(self):
+        self.install("--upgrade", ok=False)
+        self.assertFalse(self.files())
+        self.install()
+        before = self.files()
+        self.install("--upgrade")
+        self.assertEqual(self.files(), before)
+        for path in (self.sidecar, self.runtime / "agy_models.py", self.runtime / "bridge.py"):
+            with self.subTest(path=path.name):
+                path.write_text("# local change")
+                edited = self.files()
+                self.install("--upgrade", ok=False)
+                self.assertEqual(self.files(), edited)
+                path.write_bytes(before[path])
+        (self.runtime / "user_module.py").write_text("# user module")
+        edited = self.files()
+        self.install("--upgrade", ok=False)
+        self.assertEqual(self.files(), edited)
+
+    def test_upgrade_rolls_back_existing_and_new_modules_on_concurrent_edit(self):
+        spec = importlib.util.spec_from_file_location("installer", ROOT / "install.py")
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        self.runtime.mkdir(parents=True)
+        bridge = self.runtime / "bridge.py"
+        bridge.write_bytes(b"previous")
+        digest = hashlib.sha256(bridge.read_bytes()).hexdigest()
+        allowed = {hashlib.sha256(f"{digest}  bridge.py\n".encode()).hexdigest()}
+        plan = installer.runtime_plan(self.runtime, ("agy_models", "bridge"), True, False, True, allowed)
+        self.codex.parent.mkdir()
+        self.codex.write_bytes(b"# concurrent edit")
+        before = self.files()
+        with self.assertRaisesRegex(ValueError, "Concurrent edit"):
+            installer.apply(plan + [(self.codex, b"# original", b"# original")])
+        self.assertEqual(self.files(), before)
+        installer.apply(plan)
+        for name in ("bridge.py", "agy_models.py"):
+            self.assertEqual((self.runtime / name).read_bytes(), (ROOT / "runtime" / name).read_bytes())
 
     def test_reinstall_and_uninstall_preserve_other_entries(self):
         self.codex.parent.mkdir()
@@ -88,6 +129,7 @@ class InstallTests(unittest.TestCase):
         entry.update(projectId="example", schemaVersion=1)
         self.config.write_text(json.dumps(config))
         self.install("--doctor")
+        self.install("--upgrade")
         self.install()
         self.assertEqual(json.loads(self.config.read_bytes()), config)
         entry["custom"] = True
@@ -125,6 +167,7 @@ class InstallTests(unittest.TestCase):
                 path.write_text(value)
                 before = self.files()
                 self.install("--uninstall", ok=False)
+                self.install("--upgrade", ok=False)
                 self.assertEqual(self.files(), before)
                 path.write_bytes(original)
 

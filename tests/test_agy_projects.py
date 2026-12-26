@@ -55,6 +55,9 @@ class AntigravityProjectTests(unittest.TestCase):
         send = self.enterContext(patch.object(agy.subprocess, "run"))
         send.return_value.returncode = 0
         self.enterContext(patch.object(agy, "AGY_MODEL", "example-model"))
+        self.enterContext(patch.object(agy, "_catalog", return_value={
+            "models": [{"id": "example-model", "defaultEffort": None, "efforts": []}]
+        }))
         data = dict(op="create", cwd=str(self.repo), model="example-model")
         self.assertEqual(agy.dispatch(data)["threadId"], tid)
         self.assertEqual(rpc.call_args.args[1]["model"], "example-model")

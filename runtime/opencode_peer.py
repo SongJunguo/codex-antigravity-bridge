@@ -271,7 +271,7 @@ def desktop_request(peer, runtime):
         "type": "local", "command": [sys.executable, "-IB", str(runtime), peer],
         "timeout": {"execution": 1860000}, "codemode": False,
     }}}
-    for suffix in ("-app", "-app-reply"):
+    for suffix in ("-app", "-app-reply", "-app-models"):
         profile["agents"]["plan"]["permissions"].append(
             {"action": server + "_" + peer + suffix, "resource": "*", "effect": "allow"})
     return profile
